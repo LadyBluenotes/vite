@@ -1,6 +1,7 @@
-# Test branch only: find the rolldown commit that breaks the Windows
-# bundled-dev HMR test. Each job swaps in one rolldown build after the
-# install and runs the bundled-dev e2e suite 3 times.
+# Test branch only: find what makes the Windows bundled-dev HMR test fail
+# with rolldown 1.4.0. Each job swaps in one rolldown build after the
+# install, runs the steps that come before bundled dev in the normal CI,
+# and then runs the bundled-dev e2e suite once.
 name: CI
 
 env:
@@ -20,23 +21,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # `npm:<version>` is a release. A SHA is a pkg.pr.new build of a
-        # commit on rolldown main.
-        rolldown:
-          - npm:1.3.4
-          - d75948f8f7f30cd2adad1d08a816bac438a47ece # #11889
-          - 1991d5bb11380f6a82c9ca0edf34e4cf1096657f # #11982
-          - fbdd8c60b0b42d488fc440d731d6abff3f48c7f5 # #11338
-          - c6445e87b4d2a97a4f4805e2f803584070832bed # #11996
-          - 3318e8d571097e0d752dae36fce1b177262246cd # #11961
-          - 6448f0c052ee84594a9d3cab9d0a325a1429b8bd # #11981
-          - 3caa095cb255d1ceb74a91db05610f75c02584fb # #11680
-          - f8e9c9df3db0dc6299253286e8e00f19e15e2b98 # #12020
-          - 82398239e4345212aa2adf488b88c0d4a0556c5e # #12032
-          - 9f9ec524729ea38498649fff50a8d632d4fc79f2 # #12057
-          - npm:1.4.0
+        # `rolldown`: `npm:<version>` is a release, a SHA is a pkg.pr.new
+        # build of a commit on rolldown main.
+        # `before`: the steps that run before bundled dev.
+        include:
+          - { rolldown: "npm:1.3.4", before: "unit serve", rep: 1 }
+          - { rolldown: "npm:1.3.4", before: "unit serve", rep: 2 }
+          - { rolldown: "npm:1.3.4", before: "unit serve", rep: 3 }
+          - { rolldown: "npm:1.4.0", before: "unit serve", rep: 1 }
+          - { rolldown: "npm:1.4.0", before: "unit serve", rep: 2 }
+          - { rolldown: "npm:1.4.0", before: "unit serve", rep: 3 }
+          - { rolldown: "npm:1.4.0", before: "serve", rep: 1 }
+          - { rolldown: "npm:1.4.0", before: "serve", rep: 2 }
+          - { rolldown: "npm:1.4.0", before: "unit", rep: 1 }
+          - { rolldown: "npm:1.4.0", before: "unit", rep: 2 }
 
-    name: "rolldown ${{ matrix.rolldown }}"
+    name: "rolldown ${{ matrix.rolldown }}, before: ${{ matrix.before }}, #${{ matrix.rep }}"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -94,28 +94,37 @@ jobs:
           rm -rf "${rdir:?}"/* "${bdir:?}"/*
           tar -xzf "$RUNNER_TEMP/rolldown.tgz" --force-local --strip-components=1 -C "$rdir"
           tar -xzf "$RUNNER_TEMP/binding.tgz" --force-local --strip-components=1 -C "$bdir"
-          ls "$bdir"
-          sha256sum "$bdir"/*.node
           cd packages/vite && node -e "import('rolldown').then((m) => console.log('rolldown VERSION', m.VERSION))"
 
-      - name: Test serve (bundled dev), 3 times
+      - name: Test unit
+        if: contains(matrix.before, 'unit')
+        continue-on-error: true
+        run: pnpm run test-unit
+
+      - name: Test serve
+        if: contains(matrix.before, 'serve')
+        continue-on-error: true
+        run: pnpm run test-serve
+
+      - name: Processes left before bundled dev
+        run: |
+          Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'node|chrome|esbuild' } | ForEach-Object {
+            $p = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue
+            "{0,7} {1,-12} cpu={2,8:N1}s {3}" -f $_.ProcessId, $_.Name, $p.CPU, $_.CommandLine
+          } | Out-String -Width 500
+          Get-Counter '\Processor(_Total)\% Processor Time' -SampleInterval 1 -MaxSamples 3 | ForEach-Object { $_.CounterSamples.CookedValue }
+
+      - name: Test serve (bundled dev)
         shell: bash
         run: |
-          fails=0
-          target=0
-          for i in 1 2 3; do
-            log="$RUNNER_TEMP/run-$i.log"
-            if pnpm run test-serve-bundled > "$log" 2>&1; then
-              echo "run $i: pass"
-            else
-              echo "run $i: FAIL"
-              fails=$((fails + 1))
-            fi
-            sed 's/\x1b\[[0-9;]*m//g' "$log" > "$log.txt"
-            grep -E " FAIL |Test Files |Tests  " "$log.txt" || true
-            if grep -qE " FAIL .*dynamic import\(\.\.\.\) > accepts itself if all its exports are accepted" "$log.txt"; then
-              target=$((target + 1))
-            fi
-          done
-          echo "RESULT failed runs: $fails / 3, target test failed: $target / 3"
-          test "$fails" -eq 0
+          log="$RUNNER_TEMP/bundled.log"
+          status=0
+          pnpm run test-serve-bundled > "$log" 2>&1 || status=$?
+          sed 's/\x1b\[[0-9;]*m//g' "$log" > "$log.txt"
+          grep -E " FAIL |Test Files |Tests  " "$log.txt" || true
+          if grep -qE " FAIL .*dynamic import\(\.\.\.\) > accepts itself if all its exports are accepted" "$log.txt"; then
+            echo "RESULT target test: FAIL"
+          else
+            echo "RESULT target test: pass"
+          fi
+          exit $status
