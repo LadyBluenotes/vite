@@ -1,7 +1,7 @@
-# Test branch only: find what makes the Windows bundled-dev HMR test fail
-# with rolldown 1.4.0. Each job swaps in one rolldown build after the
-# install, runs the steps that come before bundled dev in the normal CI,
-# and then runs the bundled-dev e2e suite once.
+# Test branch only: compare the canary build of rolldown#12110 with 1.4.0 on
+# the Windows bundled-dev HMR test. Each job swaps in one rolldown build after
+# the install, runs the steps that come before bundled dev in the normal CI,
+# and then runs the bundled-dev e2e suite 3 times.
 name: CI
 
 env:
@@ -22,18 +22,40 @@ jobs:
       fail-fast: false
       matrix:
         # `rolldown`: `npm:<version>` is a release, a SHA is a pkg.pr.new
-        # build of a commit on rolldown main.
-        # `before`: the steps that run before bundled dev.
+        # build of that rolldown commit.
         include:
-          - { rolldown: "npm:1.4.0", before: "unit serve", rdlog: "1", rep: 1 }
-          - { rolldown: "npm:1.4.0", before: "unit serve", rdlog: "1", rep: 2 }
-          - { rolldown: "npm:1.4.0", before: "unit serve", rdlog: "1", rep: 3 }
-          - { rolldown: "npm:1.4.0", before: "unit serve", rdlog: "1", rep: 4 }
-          - { rolldown: "npm:1.4.0", before: "unit serve", rdlog: "0", rep: 5 }
-          - { rolldown: "npm:1.4.0", before: "unit serve", rdlog: "0", rep: 6 }
-          - { rolldown: "npm:1.3.4", before: "unit serve", rdlog: "1", rep: 1 }
+          - {
+              rolldown: "cb462ed25998bb3f9df51e92400fe91ca9cbcd42",
+              label: "fix (rolldown#12110)",
+              rep: 1,
+            }
+          - {
+              rolldown: "cb462ed25998bb3f9df51e92400fe91ca9cbcd42",
+              label: "fix (rolldown#12110)",
+              rep: 2,
+            }
+          - {
+              rolldown: "cb462ed25998bb3f9df51e92400fe91ca9cbcd42",
+              label: "fix (rolldown#12110)",
+              rep: 3,
+            }
+          - {
+              rolldown: "cb462ed25998bb3f9df51e92400fe91ca9cbcd42",
+              label: "fix (rolldown#12110)",
+              rep: 4,
+            }
+          - {
+              rolldown: "cb462ed25998bb3f9df51e92400fe91ca9cbcd42",
+              label: "fix (rolldown#12110)",
+              rep: 5,
+            }
+          - { rolldown: "npm:1.4.0", label: "1.4.0", rep: 1 }
+          - { rolldown: "npm:1.4.0", label: "1.4.0", rep: 2 }
+          - { rolldown: "npm:1.4.0", label: "1.4.0", rep: 3 }
+          - { rolldown: "npm:1.4.0", label: "1.4.0", rep: 4 }
+          - { rolldown: "npm:1.4.0", label: "1.4.0", rep: 5 }
 
-    name: "rolldown ${{ matrix.rolldown }}, before: ${{ matrix.before }}, RD_LOG=${{ matrix.rdlog }}, #${{ matrix.rep }}"
+    name: "rolldown ${{ matrix.label }}, #${{ matrix.rep }}"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -94,48 +116,31 @@ jobs:
           cd packages/vite && node -e "import('rolldown').then((m) => console.log('rolldown VERSION', m.VERSION))"
 
       - name: Test unit
-        if: contains(matrix.before, 'unit')
         continue-on-error: true
         run: pnpm run test-unit
 
       - name: Test serve
-        if: contains(matrix.before, 'serve')
         continue-on-error: true
         run: pnpm run test-serve
 
-      - name: Processes left before bundled dev
-        run: |
-          Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'node|chrome|esbuild' } | ForEach-Object {
-            $p = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue
-            "{0,7} {1,-12} cpu={2,8:N1}s {3}" -f $_.ProcessId, $_.Name, $p.CPU, $_.CommandLine
-          } | Out-String -Width 500
-          Get-Counter '\Processor(_Total)\% Processor Time' -SampleInterval 1 -MaxSamples 3 | ForEach-Object { $_.CounterSamples.CookedValue }
-
-      - name: Test serve (bundled dev)
+      - name: Test serve (bundled dev), 3 times
         shell: bash
-        env:
-          RDLOG: ${{ matrix.rdlog }}
         run: |
-          if [ "$RDLOG" = "1" ]; then
-            export RD_LOG='rolldown_dev::watcher_event_handler=debug,rolldown_dev::bundle_coordinator=trace,rolldown_dev::bundling_task=trace,hmr=debug'
-          fi
-          log="$RUNNER_TEMP/logs/bundled.log"
-          mkdir -p "$RUNNER_TEMP/logs"
-          status=0
-          pnpm run test-serve-bundled > "$log" 2>&1 || status=$?
-          sed 's/\x1b\[[0-9;]*m//g' "$log" > "$log.txt"
-          grep -E " FAIL |Test Files |Tests  " "$log.txt" || true
-          grep -A120 "\[bisect-dump\]" "$log.txt" | grep -E "^\s*(\[bisect-dump\]|  )" | head -200 || true
-          if grep -qE " FAIL .*dynamic import\(\.\.\.\) > accepts itself if all its exports are accepted" "$log.txt"; then
-            echo "RESULT target test: FAIL"
-          else
-            echo "RESULT target test: pass"
-          fi
-          exit $status
-
-      - name: Upload logs
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: logs-${{ strategy.job-index }}
-          path: ${{ runner.temp }}/logs/
+          fails=0
+          target=0
+          for i in 1 2 3; do
+            log="$RUNNER_TEMP/run-$i.log"
+            if pnpm run test-serve-bundled > "$log" 2>&1; then
+              echo "run $i: pass"
+            else
+              echo "run $i: FAIL"
+              fails=$((fails + 1))
+            fi
+            sed 's/\x1b\[[0-9;]*m//g' "$log" > "$log.txt"
+            grep -E " FAIL |Test Files |Tests  " "$log.txt" || true
+            if grep -qE " FAIL .*dynamic import\(\.\.\.\) > accepts itself if all its exports are accepted" "$log.txt"; then
+              target=$((target + 1))
+            fi
+          done
+          echo "RESULT failed runs: $fails / 3, target test failed: $target / 3"
+          test "$fails" -eq 0
