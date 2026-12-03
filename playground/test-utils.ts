@@ -21,9 +21,11 @@ import { normalizePath } from 'vite'
 import { expect } from 'vitest'
 import type { TaskMeta, TestOptions } from 'vitest'
 import {
+  browserErrors,
   isBundledDev,
   isWindows,
   page,
+  serverLogs,
   sourcemapSnapshot,
   testDir,
   viteServer,
@@ -451,6 +453,18 @@ async function untilBrowserLog(
           ? target[0]
           : target.join(', ')
         : target
+      // Test branch only: dump what the page and the server printed.
+      console.error(
+        [
+          `[bisect-dump] ${new Date().toISOString()} timeout in ${testDir}, waiting for ${nextTarget}`,
+          `[bisect-dump] browser logs since the wait started:`,
+          ...logs.map((l) => `  ${l}`),
+          `[bisect-dump] last server logs:`,
+          ...serverLogs.slice(-60).map((l) => `  ${l}`),
+          `[bisect-dump] browser errors:`,
+          ...browserErrors.map((e) => `  ${e.message}`),
+        ].join('\n'),
+      )
       reject(
         new Error(
           `Timeout waiting for browser logs. Waiting for: ${nextTarget}`,
